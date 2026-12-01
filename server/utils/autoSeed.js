@@ -84,7 +84,11 @@ export const autoSeedDatabase = async () => {
     // 4. Seed Admin if missing
     const adminCount = await Admin.countDocuments();
     if (adminCount === 0) {
-      const adminPassword = await bcrypt.hash('greenroots9090', 10);
+      const configuredAdminPassword = process.env.ADMIN_PASSWORD;
+      if (!configuredAdminPassword) {
+        throw new Error('ADMIN_PASSWORD must be set before creating the default admin account.');
+      }
+      const adminPassword = await bcrypt.hash(configuredAdminPassword, 10);
       await Admin.create({
         username: 'admin',
         password: adminPassword,

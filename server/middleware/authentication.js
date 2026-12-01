@@ -1,23 +1,33 @@
-import jwt from 'jsonwebtoken'
-import dotenv from 'dotenv'
+import jwt from 'jsonwebtoken';
+import dotenv from 'dotenv';
 
-dotenv.config()
+dotenv.config();
 
-const authentication= async (req, res, next) =>{
-    try{
-        const token = req.headers.authorization?.split(' ')[1];// returns secret key
+const getJwtSecret = () => process.env.JWT_SECRET || 'greenroots_default_jwt_secret_dev_key_2026';
 
-        const jwtSecret = process.env.JWT_SECRET || 'greenroots_default_jwt_secret_dev_key_2026';
-
-        if(token){
-            let decodedData= jwt.verify(token, jwtSecret)
-            req.userid= decodedData?.id  //id is id of logged in user
-            //populate req with id for subsequent middlewares to make use
+const authentication = (req, res, next) => {
+    try {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+            return res.status(401).json({ message: 'Authentication token required' });
         }
-        next() //calling further middlewares
-    }catch(err){
-        console.log(err)
-    }
-}
 
-export default authentication
+        const token = authHeader.split(' ')[1];
+        if (!token) {
+            return res.status(401).json({ message: 'Authentication token missing' });
+        }
+
+        const decodedData = jwt.verify(token, getJwtSecret());
+        req.userid = decodedData?.id;
+        req.user = decodedData;
+
+        return next();
+    } catch (err) {
+        const isJwtError = err.name === 'TokenExpiredError' || err.name === 'JsonWebTokenError';
+        return res.status(isJwtError ? 401 : 500).json({
+            message: isJwtError ? 'Invalid or expired authentication token' : 'Authentication error'
+        });
+    }
+};
+
+export default authentication;

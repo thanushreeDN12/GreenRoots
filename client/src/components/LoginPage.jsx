@@ -37,6 +37,7 @@ const LoginPage = () => {
     e.preventDefault();
     setError(''); // clear previous errors
     
+    // cancels an asynchronous request before starting a new one
     if (abortControllerRef.current) abortControllerRef.current.abort();
     abortControllerRef.current = new AbortController();
     

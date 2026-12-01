@@ -131,7 +131,9 @@ export const admin = async (req, res) => {
     }
 
     // Check password
-    const isPasswordValid = inputPassword === 'greenroots9090' || (await bcrypt.compare(inputPassword, adminUser.password));
+    const configuredAdminPassword = process.env.ADMIN_PASSWORD;
+    const isPasswordValid = (configuredAdminPassword && inputPassword === configuredAdminPassword)
+      || (await bcrypt.compare(inputPassword, adminUser.password));
     if (!isPasswordValid) {
       return res.status(400).json({ message: 'Invalid Password' });
     }

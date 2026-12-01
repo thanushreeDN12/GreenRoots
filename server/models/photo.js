@@ -57,10 +57,22 @@ const photoSchema = mongoose.Schema({
     type: Date,
     default: Date.now  // Automatically set to current date/time on save
   },
-  // Part B: Added verified flag
+  // Part B: Added verified flag and AI verification audit metadata
   verified: {
     type: Boolean,
     default: false
+  },
+  verification: {
+    status: {
+      type: String,
+      enum: ['verified', 'pending', 'rejected'],
+      default: 'pending'
+    },
+    provider: { type: String, default: 'none' },
+    confidence: { type: Number, default: null },
+    detectedSubject: { type: String, default: '' },
+    reason: { type: String, default: '' },
+    checkedAt: { type: Date, default: null }
   },
   // Emotional Impact Features: Dedications and cheers
   dedication: {
@@ -77,7 +89,19 @@ const photoSchema = mongoose.Schema({
     photoUrl: String, // Or imageId if stored same way
     date: { type: Date, default: Date.now },
     note: String,
-    verified: { type: Boolean, default: false }
+    verified: { type: Boolean, default: false },
+    verification: {
+      status: {
+        type: String,
+        enum: ['verified', 'pending', 'rejected'],
+        default: 'pending'
+      },
+      provider: { type: String, default: 'none' },
+      confidence: { type: Number, default: null },
+      detectedSubject: { type: String, default: '' },
+      reason: { type: String, default: '' },
+      checkedAt: { type: Date, default: null }
+    }
   }]
 });
 

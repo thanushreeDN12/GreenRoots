@@ -1,6 +1,31 @@
 import mongoose from 'mongoose';
 import Photo from '../models/photo.js';
 import { calculateTotalCarbon } from '../utils/carbonCalc.js';
+import { verifyTreePhotoWithGemini } from '../utils/geminiVerifier.js';
+
+/**
+ * Streams a Multer memory-storage file buffer into MongoDB GridFS and resolves its ObjectId.
+ */
+const saveBufferToGridFS = (file) => new Promise((resolve, reject) => {
+  if (!mongoose.connection.db) {
+    return reject(new Error('Database connection unavailable for file storage'));
+  }
+  const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'photos' });
+  const uploadStream = bucket.openUploadStream(file.originalname, { contentType: file.mimetype });
+
+  uploadStream.on('error', reject);
+  uploadStream.on('finish', () => resolve(uploadStream.id));
+  uploadStream.end(file.buffer);
+});
+
+const buildVerificationRecord = (verification) => ({
+  status: verification.status,
+  provider: verification.provider,
+  confidence: verification.confidence,
+  detectedSubject: verification.detectedSubject || '',
+  reason: verification.reason,
+  checkedAt: verification.checkedAt
+});
 
 // Returns map data of verified tree photos (with optional userEmail filter)
 export const getMapData = async (req, res) => {
@@ -46,7 +71,7 @@ export const getMapData = async (req, res) => {
   }
 };
 
-// Upload photo handler: stores image in GridFS or uses external URL
+// Upload photo handler: verifies via Gemini Vision (when configured) and stores image in GridFS or via URL
 export const uploadPhoto = async (req, res) => {
   try {
     const { userEmail, description, treeSpecies, latitude, longitude, dedication, locationSource, programId, photoUrl } = req.body;
@@ -56,60 +81,45 @@ export const uploadPhoto = async (req, res) => {
       return res.status(400).json({ message: 'Either an image file or a valid photo URL must be provided' });
     }
 
-    // When an image file is uploaded, save it to MongoDB GridFS
-    if (req.file) {
-      const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'photos' });
-      const uploadStream = bucket.openUploadStream(req.file.originalname, { contentType: req.file.mimetype });
+    const parsedLng = Number.parseFloat(longitude);
+    const parsedLat = Number.parseFloat(latitude);
+    const resolvedLng = Number.isFinite(parsedLng) ? parsedLng : 78.9629;
+    const resolvedLat = Number.isFinite(parsedLat) ? parsedLat : 20.5937;
 
-      uploadStream.end(req.file.buffer);
+    const verification = await verifyTreePhotoWithGemini({
+      buffer: req.file?.buffer,
+      mimeType: req.file?.mimetype,
+      photoUrl: photoUrl?.trim(),
+      treeSpecies: treeSpecies || 'Native Tree',
+      description: description || '',
+      latitude: resolvedLat,
+      longitude: resolvedLng,
+      locationSource: locationSource || 'manual-pin',
+      isCheckIn: false
+    });
 
-      uploadStream.on('error', (err) => {
-        console.error('GridFS upload error:', err);
-        return res.status(500).json({ message: 'Upload failed' });
+    if (verification.status === 'rejected' || verification.status === 'invalid_image' || verification.status === 'error') {
+      return res.status(verification.statusCode || 422).json({
+        message: verification.reason,
+        verification
       });
-
-      uploadStream.on('finish', async () => {
-        const files = await bucket.find({ filename: req.file.originalname }).sort({ uploadDate: -1 }).toArray();
-        if (!files || files.length === 0) {
-          return res.status(500).json({ message: 'Uploaded file not found' });
-        }
-
-        const file = files[0];
-
-        const newPhoto = new Photo({
-          userEmail: cleanEmail,
-          description: description || '',
-          treeSpecies: treeSpecies || 'Native Tree',
-          location: {
-            type: "Point",
-            locationSource: locationSource || 'manual-pin',
-            coordinates: [parseFloat(longitude) || 78.9629, parseFloat(latitude) || 20.5937]
-          },
-          imageId: file._id,
-          programId: programId || null,
-          verified: true,
-          dedication: dedication || ''
-        });
-
-        const savedPhoto = await newPhoto.save();
-        return res.status(201).json(savedPhoto);
-      });
-      return;
     }
 
-    // Direct photoUrl provided
+    const imageId = req.file ? await saveBufferToGridFS(req.file) : undefined;
+
     const newPhoto = new Photo({
       userEmail: cleanEmail,
       description: description || '',
       treeSpecies: treeSpecies || 'Native Tree',
-      photoUrl: photoUrl.trim(),
+      ...(req.file ? { imageId } : { photoUrl: photoUrl.trim() }),
       location: {
-        type: "Point",
+        type: 'Point',
         locationSource: locationSource || 'manual-pin',
-        coordinates: [parseFloat(longitude) || 78.9629, parseFloat(latitude) || 20.5937]
+        coordinates: [resolvedLng, resolvedLat]
       },
       programId: programId || null,
-      verified: true,
+      verified: verification.verified,
+      verification: buildVerificationRecord(verification),
       dedication: dedication || ''
     });
 
@@ -135,43 +145,37 @@ export const checkInPhoto = async (req, res) => {
       return res.status(404).json({ message: 'Tree photo not found' });
     }
 
-    // If an image file is uploaded, stream to GridFS
-    if (req.file) {
-      const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'photos' });
-      const uploadStream = bucket.openUploadStream(req.file.originalname, { contentType: req.file.mimetype });
-      uploadStream.end(req.file.buffer);
+    const verification = await verifyTreePhotoWithGemini({
+      buffer: req.file?.buffer,
+      mimeType: req.file?.mimetype,
+      photoUrl: photoUrl?.trim(),
+      treeSpecies: photo.treeSpecies,
+      note: note || '',
+      latitude: photo.location?.coordinates?.[1],
+      longitude: photo.location?.coordinates?.[0],
+      locationSource: photo.location?.locationSource,
+      isCheckIn: true
+    });
 
-      uploadStream.on('error', (err) => {
-        console.error('CheckIn upload error:', err);
-        return res.status(500).json({ message: 'Upload failed' });
+    if (verification.status === 'rejected' || verification.status === 'invalid_image' || verification.status === 'error') {
+      return res.status(verification.statusCode || 422).json({
+        message: verification.reason,
+        verification
       });
-
-      uploadStream.on('finish', async () => {
-        const files = await bucket.find({ filename: req.file.originalname }).sort({ uploadDate: -1 }).toArray();
-        if (!files || files.length === 0) {
-          return res.status(500).json({ message: 'Uploaded file not found' });
-        }
-        const file = files[0];
-
-        photo.checkIns.push({
-          photoUrl: `/admin/getPhoto/${file._id}`,
-          note: note || "",
-          verified: true,
-          date: new Date()
-        });
-        await photo.save();
-        return res.status(201).json(photo);
-      });
-      return;
     }
 
-    // Direct photoUrl supplied
+    const resolvedPhotoUrl = req.file
+      ? `/admin/getPhoto/${await saveBufferToGridFS(req.file)}`
+      : photoUrl.trim();
+
     photo.checkIns.push({
-      photoUrl: photoUrl.trim(),
-      note: note || "",
-      verified: true,
+      photoUrl: resolvedPhotoUrl,
+      note: note || '',
+      verified: verification.verified,
+      verification: buildVerificationRecord(verification),
       date: new Date()
     });
+
     await photo.save();
     return res.status(201).json(photo);
   } catch (error) {
